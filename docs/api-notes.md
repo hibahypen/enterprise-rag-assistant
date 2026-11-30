@@ -32,6 +32,17 @@ ragas 0.4.4 (with instructor 1.18.0, openai 3.61.0, langchain-openai 1.8.5).
     allow_dangerous_deserialization=False, ...)`: the docstore is pickled, so only load
     indexes we built ourselves.
 
+## Loading and splitting
+
+- `langchain_community.document_loaders.PyPDFLoader(file_path, mode="page")`: one Document per
+  page with `page` 0-based and `page_label`. We store `page` 1-based (physical PDF page).
+- `TextLoader(file_path, encoding=None, autodetect_encoding=False)`.
+- `RecursiveCharacterTextSplitter(chunk_size, chunk_overlap, add_start_index=False, ...)`.
+- `FAISS.from_embeddings(text_embeddings, embedding, metadatas=None, ids=None)`: takes
+  precomputed vectors, so embedding can be batched by our code.
+- `langchain_community` 0.4.2 emits a `DeprecationWarning` on import ("being sunset"). It is
+  still the documented home of FAISS, BM25Retriever and PyPDFLoader for our pinned versions.
+
 ## Test fakes (`langchain_core`)
 
 - `langchain_core.embeddings.fake.DeterministicFakeEmbedding(size=...)`: hash-based, stable.

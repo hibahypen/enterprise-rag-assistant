@@ -40,6 +40,7 @@ def test_env_overrides_and_casts():
         {"CHUNK_SIZE": "100", "CHUNK_OVERLAP": "100"},
         {"RETRIEVER_K": "0"},
         {"LLM_NUM_CTX": "0"},
+        {"EMBED_BATCH_SIZE": "0"},
         {"DENSE_WEIGHT": "0", "BM25_WEIGHT": "0"},
         {"BM25_WEIGHT": "-1"},
     ],

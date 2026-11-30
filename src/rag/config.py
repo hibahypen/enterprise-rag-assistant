@@ -26,6 +26,7 @@ class Settings:
     llm_num_ctx: int = 4096
     embeddings_provider: str = "ollama"
     embeddings_model: str = "nomic-embed-text"
+    embed_batch_size: int = 16
     ollama_base_url: str = "http://localhost:11434"
     chunk_size: int = 1000
     chunk_overlap: int = 150
@@ -46,6 +47,8 @@ class Settings:
             raise ConfigError("CHUNK_SIZE must be positive")
         if not 0 <= self.chunk_overlap < self.chunk_size:
             raise ConfigError("CHUNK_OVERLAP must be >= 0 and smaller than CHUNK_SIZE")
+        if self.embed_batch_size <= 0:
+            raise ConfigError("EMBED_BATCH_SIZE must be positive")
         if self.llm_num_ctx <= 0:
             raise ConfigError("LLM_NUM_CTX must be positive")
         if self.retriever_k <= 0:
