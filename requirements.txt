@@ -1,0 +1,28 @@
+# Core RAG
+langchain==1.5.2
+langchain-core==1.8.5
+langchain-community==0.4.2
+langchain-classic==1.1.0
+langchain-text-splitters==1.2.0
+langchain-ollama==1.2.0
+faiss-cpu==1.16.0
+rank-bm25==0.2.2
+pypdf==7.2.0
+python-dotenv==1.2.4
+
+# Evaluation (ragas pulls these transitively; pinned because its API depends on them)
+ragas==0.4.4
+instructor==1.18.0
+langchain-openai==1.8.5
+openai==3.61.0
+datasets==5.2.0
+
+# API
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+
+# Dev
+pytest==9.2.0
+httpx==0.29.0
+ruff==0.17.6
