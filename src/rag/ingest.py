@@ -149,7 +149,8 @@ def load_chunks(index_dir: Path) -> list[Document]:
     _require_index_files(index_dir)
     with (index_dir / CHUNKS_FILE).open(encoding="utf-8") as f:
         return [
-            Document(page_content=r["text"], metadata=r["metadata"]) for r in map(json.loads, f)
+            Document(id=r["metadata"]["chunk_id"], page_content=r["text"], metadata=r["metadata"])
+            for r in map(json.loads, f)
         ]
 
 

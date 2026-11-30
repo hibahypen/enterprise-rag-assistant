@@ -24,8 +24,12 @@ ragas 0.4.4 (with instructor 1.18.0, openai 3.61.0, langchain-openai 1.8.5).
 - `langchain_classic.retrievers.EnsembleRetriever(retrievers=[...], weights=[...], c=60,
   id_key=None)`: weighted reciprocal rank fusion. `id_key` dedups by a metadata key instead
   of page content.
+  It returns the whole fused union (no `k`), sorted by score; ties keep first-appearance
+  order, so the first retriever wins ties. We truncate with `TopKRetriever`.
 - `langchain_community.retrievers.BM25Retriever.from_documents(documents, *, bm25_params=None,
   preprocess_func=default_preprocessing_func, **kwargs)`; field `k: int = 4`.
+  The default preprocessing is `text.split()` (case-sensitive, punctuation kept), so we pass
+  our own tokenizer. `rank_bm25.get_top_n` always returns `n` docs, even with zero score.
 - `langchain_community.vectorstores.FAISS`:
   - `save_local(folder_path, index_name="index")`
   - `load_local(folder_path, embeddings, index_name="index", *,
