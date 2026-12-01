@@ -208,15 +208,18 @@ def stream_answer(
     llm: BaseChatModel,
     mode: str = "custom",
     strict_citations: bool = False,
-) -> Iterator[tuple[str, str | RAGAnswer]]:
-    """Like answer_question, but yields ("token", text) while the model writes.
+) -> Iterator[tuple[str, str | dict | RAGAnswer]]:
+    """Like answer_question, but yields events while it works.
 
-    The last event is ("final", RAGAnswer): citations are validated on the complete
-    answer, so its text can differ from the streamed tokens (invalid citations removed).
+    ("retrieved", {"chunks": n, "retrieval_ms": ms}) once retrieval is done, then
+    ("token", text) while the model writes. The last event is ("final", RAGAnswer):
+    citations are validated on the complete answer, so its text can differ from the
+    streamed tokens (invalid citations removed).
     latency_ms also has "first_token": time from the start to the first token.
     """
     t0 = time.perf_counter()
     docs, retrieval_ms = _retrieve(question, retriever)
+    yield "retrieved", {"chunks": len(docs), "retrieval_ms": retrieval_ms}
     latency = {"retrieval": retrieval_ms, "generation": 0.0}
     parts: list[str] = []
     if docs:
@@ -274,7 +277,7 @@ class RAGPipeline:
 
     def stream(
         self, question: str, mode: str = "hybrid", k: int | None = None
-    ) -> Iterator[tuple[str, str | RAGAnswer]]:
+    ) -> Iterator[tuple[str, str | dict | RAGAnswer]]:
         """Streaming version of `ask`; see stream_answer for the events."""
         self._check(question)
         return stream_answer(

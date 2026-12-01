@@ -188,7 +188,8 @@ def create_app(
         responses={200: {"content": {"text/event-stream": {}}}, 503: {"model": ErrorResponse}},
     )
     def ask_stream(req: AskRequest) -> StreamingResponse:
-        """Server-Sent Events: `token` events ({"text"}) while the answer is written, then
+        """Server-Sent Events: one `retrieved` event ({"chunks", "retrieval_ms"}) when the
+        search is done, `token` events ({"text"}) while the answer is written, then
         one `final` event (validated answer, sources with passage text, grounded, latency,
         mode) or one `error` event ({"detail"}).
 
@@ -207,6 +208,8 @@ def create_app(
                     for kind, value in pipe.stream(req.question, mode=req.mode, k=req.k):
                         if kind == "token":
                             yield _sse("token", {"text": value})
+                        elif kind == "retrieved":
+                            yield _sse("retrieved", value)
                         else:
                             yield _sse("final", _final(value).model_dump())
                 except model_errors as exc:

@@ -159,7 +159,8 @@ def test_ask_stream_sends_tokens_then_final(settings, fake_embeddings):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
     events = sse_events(r.text)
     kinds = [e for e, _ in events]
-    assert kinds[-1] == "final" and set(kinds[:-1]) == {"token"}
+    assert kinds[0] == "retrieved" and kinds[-1] == "final" and set(kinds[1:-1]) == {"token"}
+    assert events[0][1]["chunks"] == 2  # retriever_k=2 in the fixture
     assert "".join(d["text"] for e, d in events if e == "token") == "Within 24 hours [1][7]."
     final = events[-1][1]
     assert final["answer"] == "Within 24 hours [1]."  # validated on the complete text

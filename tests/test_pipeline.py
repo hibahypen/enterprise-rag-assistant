@@ -238,7 +238,9 @@ def stream(responses, docs=DOCS, strict=False):
 def test_stream_yields_tokens_then_validated_final():
     events, llm = stream(["Fifteen characters [1][6]."])
     kinds = [k for k, _ in events]
-    assert kinds[-1] == "final" and set(kinds[:-1]) == {"token"} and len(kinds) > 2
+    assert kinds[0] == "retrieved" and kinds[-1] == "final"
+    assert set(kinds[1:-1]) == {"token"} and len(kinds) > 3
+    assert events[0][1]["chunks"] == 3 and events[0][1]["retrieval_ms"] >= 0
     streamed = "".join(v for k, v in events if k == "token")
     assert streamed == "Fifteen characters [1][6]."  # raw model output
     final = events[-1][1]
@@ -262,8 +264,8 @@ def test_stream_matches_ask_for_the_same_reply():
 
 def test_stream_with_empty_retrieval_does_not_call_llm():
     events, llm = stream(["never"], docs=[])
-    assert [k for k, _ in events] == ["final"] and llm.calls == []
-    assert events[0][1].answer == NOT_FOUND
+    assert [k for k, _ in events] == ["retrieved", "final"] and llm.calls == []
+    assert events[0][1]["chunks"] == 0 and events[-1][1].answer == NOT_FOUND
 
 
 def test_stream_strict_mode_replaces_ungrounded_answer():
