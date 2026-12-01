@@ -40,6 +40,12 @@ class Settings:
     results_dir: Path = Path("results")
     random_seed: int = 42
     strict_citations: bool = False
+    # Seconds Ollama keeps a model loaded after a request ("" = Ollama's default, 5 min;
+    # -1 = until Ollama stops). Applies only to this project's requests.
+    ollama_keep_alive: str = ""
+    query_cache_size: int = 256
+    warmup: bool = True
+    warmup_timeout_s: float = 60.0
 
     def __post_init__(self) -> None:
         for name in ("llm_provider", "llm_model", "embeddings_provider", "embeddings_model"):
@@ -59,6 +65,19 @@ class Settings:
             raise ConfigError("DENSE_WEIGHT and BM25_WEIGHT must be >= 0")
         if self.dense_weight + self.bm25_weight == 0:
             raise ConfigError("DENSE_WEIGHT and BM25_WEIGHT cannot both be 0")
+        if self.ollama_keep_alive.strip():
+            try:
+                int(self.ollama_keep_alive)
+            except ValueError as exc:
+                raise ConfigError("OLLAMA_KEEP_ALIVE must be a number of seconds") from exc
+        if self.query_cache_size < 0:
+            raise ConfigError("QUERY_CACHE_SIZE must be >= 0")
+        if self.warmup_timeout_s <= 0:
+            raise ConfigError("WARMUP_TIMEOUT_S must be positive")
+
+    def keep_alive(self) -> int | None:
+        """OLLAMA_KEEP_ALIVE as seconds, or None to use Ollama's default."""
+        return int(self.ollama_keep_alive) if self.ollama_keep_alive.strip() else None
 
 
 def _parse_bool(raw: str) -> bool:
@@ -97,12 +116,18 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 def _provider_kwargs(provider: str, settings: Settings) -> dict[str, object]:
     # Provider-specific options; hosted providers read their API keys from env themselves.
     if provider == "ollama":
-        return {"base_url": settings.ollama_base_url}
+        kwargs: dict[str, object] = {"base_url": settings.ollama_base_url}
+        if settings.keep_alive() is not None:
+            kwargs["keep_alive"] = settings.keep_alive()
+        return kwargs
     return {}
 
 
-def get_llm(settings: Settings) -> BaseChatModel:
-    """Return the chat model selected by LLM_PROVIDER and LLM_MODEL."""
+def get_llm(settings: Settings, **overrides: object) -> BaseChatModel:
+    """Return the chat model selected by LLM_PROVIDER and LLM_MODEL.
+
+    `overrides` are extra provider options (e.g. a client timeout for the warm-up).
+    """
     from langchain.chat_models import init_chat_model
 
     provider = settings.llm_provider.lower()
@@ -110,6 +135,7 @@ def get_llm(settings: Settings) -> BaseChatModel:
     if provider == "ollama":
         kwargs["seed"] = settings.random_seed
         kwargs["num_ctx"] = settings.llm_num_ctx
+    kwargs.update(overrides)
     try:
         return init_chat_model(
             settings.llm_model,
@@ -121,7 +147,7 @@ def get_llm(settings: Settings) -> BaseChatModel:
         raise ConfigError(f"Cannot create LLM for provider {provider!r}: {exc}") from exc
 
 
-def get_embeddings(settings: Settings) -> Embeddings:
+def get_embeddings(settings: Settings, **overrides: object) -> Embeddings:
     """Return the embedding model selected by EMBEDDINGS_PROVIDER and EMBEDDINGS_MODEL."""
     from langchain.embeddings import init_embeddings
 
@@ -130,7 +156,7 @@ def get_embeddings(settings: Settings) -> Embeddings:
         return init_embeddings(
             settings.embeddings_model,
             provider=provider,
-            **_provider_kwargs(provider, settings),
+            **(_provider_kwargs(provider, settings) | overrides),
         )
     except (ValueError, ImportError) as exc:
         raise ConfigError(f"Cannot create embeddings for provider {provider!r}: {exc}") from exc

@@ -88,3 +88,21 @@ def test_strict_citations_parses_booleans(raw, expected):
 def test_strict_citations_rejects_garbage():
     with pytest.raises(ConfigError):
         load_settings({"STRICT_CITATIONS": "maybe"})
+
+
+def test_keep_alive_reaches_both_ollama_models():
+    s = load_settings({"OLLAMA_KEEP_ALIVE": "1800"})
+    assert s.keep_alive() == 1800
+    assert get_llm(s).keep_alive == 1800 and get_embeddings(s).keep_alive == 1800
+    default = load_settings({})
+    assert default.keep_alive() is None and get_llm(default).keep_alive is None
+
+
+def test_keep_alive_must_be_seconds():
+    with pytest.raises(ConfigError, match="OLLAMA_KEEP_ALIVE"):
+        load_settings({"OLLAMA_KEEP_ALIVE": "30m"})
+
+
+def test_overrides_are_passed_to_the_model():
+    llm = get_llm(Settings(), num_predict=1, client_kwargs={"timeout": 5})
+    assert llm.num_predict == 1 and llm.client_kwargs == {"timeout": 5}
