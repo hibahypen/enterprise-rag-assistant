@@ -1,4 +1,5 @@
 # Read by `streamlit run` when started from the repository root.
+# Option names checked against the installed Streamlit 1.67.0 (streamlit/config.py).
 [server]
 # Streamlit listens on all interfaces unless an address is set; the UI has no authentication.
 address = "127.0.0.1"
@@ -9,3 +10,21 @@ headless = true
 [browser]
 # Streamlit sends usage statistics unless this is false.
 gatherUsageStats = false
+
+[client]
+# "viewer" hides the developer options (rerun, clear cache, Deploy) from the toolbar.
+toolbarMode = "viewer"
+
+[theme]
+base = "light"
+# Dark blue accent on white; body text #1f2933 on #ffffff has a contrast ratio above 14:1.
+primaryColor = "#1f4e79"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f3f5f7"
+textColor = "#1f2933"
+borderColor = "#d5dbe1"
+# System fonts only: nothing is downloaded from a font service.
+font = "sans-serif"
+headingFont = "sans-serif"
+baseRadius = "small"
+showWidgetBorder = true
