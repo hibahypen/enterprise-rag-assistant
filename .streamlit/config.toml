@@ -1,0 +1,11 @@
+# Read by `streamlit run` when started from the repository root.
+[server]
+# Streamlit listens on all interfaces unless an address is set; the UI has no authentication.
+address = "127.0.0.1"
+port = 8501
+# Do not open a browser or ask for an email on first start.
+headless = true
+
+[browser]
+# Streamlit sends usage statistics unless this is false.
+gatherUsageStats = false

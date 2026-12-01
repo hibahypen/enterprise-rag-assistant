@@ -1,0 +1,4 @@
+# Chat interface (ui/app.py). Separate from requirements-api.txt so the API image is unchanged.
+# The UI talks to the API with httpx, pinned in requirements-api.txt.
+-r requirements-api.txt
+streamlit==1.67.0
