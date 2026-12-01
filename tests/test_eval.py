@@ -15,7 +15,9 @@ from src.eval.run_ragas import (
     llm_calls_per_question,
     load_records,
     main,
+    page_hit,
     summarize,
+    write_csv,
 )
 from src.rag.pipeline import RAGAnswer, Source
 
@@ -162,7 +164,9 @@ def test_format_table_shows_failures():
     table = format_table(summarize([_rec("dense", None), _rec("dense", 0.8)], ["dense"]))
     lines = table.splitlines()
     assert lines[0].startswith("| Mode | n | faithfulness | answer_relevancy")
-    assert lines[1] == "|" + "---|" * 9
+    assert lines[1] == "|" + "---|" * 11
+    assert "| Page hit (retrieved) | Page hit (cited) |" in lines[0]
+    assert lines[2].endswith("| n/a (2 not recorded) | n/a (2 not recorded) | 1.0 |")
     assert lines[2].startswith("| dense | 2 | 0.800 (1 failed) | 0.500 | 1.000 | n/a (2 failed)")
     assert "Failed (NaN) metric computations: 3 of 8" in table
 
@@ -224,3 +228,40 @@ def test_metric_names_match_ragas():
     from src.eval.run_ragas import make_metrics
 
     assert tuple(m.name for m in make_metrics()) == METRICS
+
+
+def test_page_hit_needs_exact_file_and_page():
+    question = EvalQuestion(**q("q1"))  # a.pdf p.3
+    hit = Source(ref=1, file="a.pdf", page=3, chunk_id="a.pdf:3:0")
+    other_page = Source(ref=2, file="a.pdf", page=4, chunk_id="a.pdf:4:0")
+    other_file = Source(ref=3, file="b.pdf", page=3, chunk_id="b.pdf:3:0")
+    assert page_hit(question, [other_page, hit])
+    assert not page_hit(question, [other_page, other_file])
+    assert not page_hit(question, [])
+
+
+def test_build_record_page_hits():
+    question = EvalQuestion(**q("q1"))
+    hit = Source(ref=1, file="a.pdf", page=3, chunk_id="a.pdf:3:0")
+    miss = Source(ref=2, file="a.pdf", page=9, chunk_id="a.pdf:9:0")
+    rec = build_record(question, "dense", answer(sources=[miss], retrieved=[miss, hit]), {})
+    assert rec["retrieval_hit"] is True and rec["citation_hit"] is False
+    assert rec["retrieved_pages"] == "a.pdf p.9; a.pdf p.3"
+
+
+def test_summarize_page_hits_skip_old_records():
+    new = [
+        _rec("bm25", 1.0) | {"retrieval_hit": h, "citation_hit": c}
+        for h, c in [(True, True), (True, False), (False, False)]
+    ]
+    old = _rec("bm25", 1.0)  # written before page hits existed
+    (row,) = summarize([*new, old], ["bm25"])
+    assert row["retrieval_hit"] == pytest.approx(2 / 3) and row["retrieval_hit_missing"] == 1
+    assert row["citation_hit"] == pytest.approx(1 / 3) and row["citation_hit_missing"] == 1
+    assert "0.667 (1 not recorded) | 0.333 (1 not recorded)" in format_table([row])
+
+
+def test_write_csv_handles_records_with_different_fields(tmp_path):
+    path = tmp_path / "out.csv"
+    write_csv([{"id": "a", "x": 1}, {"id": "b", "x": 2, "retrieval_hit": True}], path)
+    assert path.read_text("utf-8").splitlines() == ["id,x,retrieval_hit", "a,1,", "b,2,True"]

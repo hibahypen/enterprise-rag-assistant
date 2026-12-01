@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 MODES = ("dense", "bm25", "hybrid")
 METRICS = ("faithfulness", "answer_relevancy", "context_precision", "context_recall")
+HITS = ("retrieval_hit", "citation_hit")
 # ragas default; with Ollama each generated question is a separate LLM call.
 ANSWER_RELEVANCY_STRICTNESS = 3
 DEFAULT_SECONDS_PER_CALL = 25.0
@@ -94,8 +95,17 @@ def _clean(value: object) -> float | None:
     return None if math.isnan(value) else value
 
 
+def page_hit(q: EvalQuestion, sources) -> bool:
+    """True if any source is the reference file and page (physical page, exact match)."""
+    return any(s.file == q.file and s.page == q.page for s in sources)
+
+
 def build_record(q: EvalQuestion, mode: str, result, scores: dict[str, float | None]) -> dict:
-    """Flat record for one question in one mode: answer metadata plus metric scores."""
+    """Flat record for one question in one mode: answer metadata plus metric scores.
+
+    Page hits need no LLM: retrieval_hit if the reference page is among the retrieved
+    chunks, citation_hit if the answer cites it.
+    """
     return {
         "id": q.id,
         "kind": q.kind,
@@ -107,6 +117,9 @@ def build_record(q: EvalQuestion, mode: str, result, scores: dict[str, float | N
         "invalid_citations": len(result.invalid_citations),
         "sources": "; ".join(f"{s.file} p.{s.page}" for s in result.sources),
         "expected_source": f"{q.file} p.{q.page}",
+        "retrieved_pages": "; ".join(f"{s.file} p.{s.page}" for s in result.retrieved),
+        "retrieval_hit": page_hit(q, result.retrieved),
+        "citation_hit": page_hit(q, result.sources),
         "retrieval_ms": result.latency_ms.get("retrieval", 0.0),
         "generation_ms": result.latency_ms.get("generation", 0.0),
         **{m: _clean(scores.get(m)) for m in METRICS},
@@ -138,7 +151,8 @@ def summarize(records: list[dict], modes: list[str]) -> list[dict]:
     """Per-mode means (ignoring failed metrics), failure counts, citation validity, latency.
 
     Citation validity: share of answered questions that cite at least one retrieved block
-    and make no invalid citation.
+    and make no invalid citation. Page-hit rates are over all questions of the mode; records
+    written before page hits existed are left out and counted in `<hit>_missing`.
     """
     rows = []
     for mode in modes:
@@ -154,6 +168,10 @@ def summarize(records: list[dict], modes: list[str]) -> list[dict]:
         valid = [r for r in answered if r["grounded"] and r["invalid_citations"] == 0]
         row["answered"] = len(answered)
         row["citation_validity"] = len(valid) / len(answered) if answered else None
+        for hit in HITS:
+            vals = [r[hit] for r in recs if r.get(hit) is not None]
+            row[hit] = sum(vals) / len(vals) if vals else None
+            row[f"{hit}_missing"] = len(recs) - len(vals)
         row["median_latency_s"] = (
             statistics.median(r["retrieval_ms"] + r["generation_ms"] for r in recs) / 1000
         )
@@ -161,14 +179,23 @@ def summarize(records: list[dict], modes: list[str]) -> list[dict]:
     return rows
 
 
-def _fmt(value: float | None, failed: int | None = None) -> str:
+def _fmt(value: float | None, failed: int | None = None, label: str = "failed") -> str:
     text = "n/a" if value is None else f"{value:.3f}"
-    return f"{text} ({failed} failed)" if failed else text
+    return f"{text} ({failed} {label})" if failed else text
 
 
 def format_table(summary: list[dict]) -> str:
     """Markdown comparison table; failed metric computations are shown, not hidden."""
-    header = ["Mode", "n", *METRICS, "Answered", "Citation validity", "Median latency (s)"]
+    header = [
+        "Mode",
+        "n",
+        *METRICS,
+        "Answered",
+        "Citation validity",
+        "Page hit (retrieved)",
+        "Page hit (cited)",
+        "Median latency (s)",
+    ]
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for row in summary:
         cells = [row["mode"], str(row["n"])]
@@ -176,6 +203,7 @@ def format_table(summary: list[dict]) -> str:
         cells += [
             f"{row['answered']}/{row['n']}",
             _fmt(row["citation_validity"]),
+            *(_fmt(row[hit], row[f"{hit}_missing"], "not recorded") for hit in HITS),
             f"{row['median_latency_s']:.1f}",
         ]
         lines.append("| " + " | ".join(cells) + " |")
@@ -186,6 +214,8 @@ def format_table(summary: list[dict]) -> str:
         f"Failed (NaN) metric computations: {failed} of {total}. Means exclude them.",
         "Citation validity: answered questions citing at least one retrieved block and no "
         "invalid one.",
+        "Page hit: the reference file and physical page are among the retrieved chunks / the "
+        "cited sources (exact page, no LLM involved).",
         "Latency: retrieval + generation of the answer, without RAGAS scoring.",
     ]
     return "\n".join(lines) + "\n"
@@ -194,7 +224,9 @@ def format_table(summary: list[dict]) -> str:
 def write_csv(records: list[dict], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(records[0]))
+        # Older records may lack newer fields; use the union of keys in first-seen order.
+        fields = list(dict.fromkeys(k for r in records for k in r))
+        writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(records)
 
