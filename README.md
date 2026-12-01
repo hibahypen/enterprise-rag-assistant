@@ -141,6 +141,47 @@ Request body: `question` (1 to 1000 characters), `mode` (`dense`, `bm25` or `hyb
 
 Requests are processed one at a time, because both models run on the same small machine.
 
+### Streaming, warm-up and caching
+
+`POST /ask/stream` takes the same body as `/ask` and answers with Server-Sent Events:
+`token` events (`{"text": ...}`) while the model writes, then one `final` event with the
+answer, `sources` (each with the retrieved passage in `text`), `grounded`, `mode` and
+`latency_ms` (including `first_token`). On a failure after streaming has started, an
+`error` event (`{"detail": ...}`) replaces `final`. Citations are checked on the complete
+answer, so the final text can differ from the streamed tokens (invalid citations removed).
+`POST /ask` is unchanged.
+
+```
+curl -N -X POST http://127.0.0.1:8000/ask/stream -H "Content-Type: application/json" \
+  -d '{"question": "What are the four CSF Tiers?"}'
+```
+
+At startup the API loads the index and both Ollama models in a background thread
+(`WARMUP=true`; one-token generation, client timeout `WARMUP_TIMEOUT_S`) and accepts
+connections meanwhile. The log shows one
+line with the result, for example `warm-up done in 18.2 s (index 0.2 s, embeddings 6.7 s,
+llm 9.7 s)`; if Ollama is down it logs `warm-up failed ...` and the API keeps running.
+`GET /health` reports the state in `warmup`.
+
+Query embeddings are cached in memory (least recently used, `QUERY_CACHE_SIZE` entries,
+default 256), so asking the same question again does not call the embedding model.
+
+`OLLAMA_KEEP_ALIVE` (seconds; empty = Ollama's default of 5 minutes, `-1` = until Ollama
+stops) is sent with this project's requests to keep the models loaded longer when idle. It
+holds about 3 GB (granite4.1:3b 2.8 GB, nomic-embed-text 335 MB, mostly in GPU memory) for
+that time. It is not set by default and its effect was not measured here.
+
+Measured on the test machine, same three questions, models unloaded before each run:
+
+| Question | Before: `/ask` total | After: `/ask/stream` first token | After: total |
+|---|---|---|---|
+| 1st after start | 18.9 s | 6.5 s | 7.1 s |
+| 2nd | 4.3 s | 1.2 s | 2.2 s |
+| 3rd | 2.2 s | 1.1 s | 2.2 s |
+
+"After" was measured once the warm-up had finished (18.2 s after start). Timings vary
+with free memory: on earlier runs with little free RAM, a cold first question took over 50 s.
+
 ## Interface
 
 A small Streamlit chat page that calls the API over HTTP. Install its extra dependency
