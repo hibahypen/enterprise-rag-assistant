@@ -1,0 +1,20 @@
+services:
+  api:
+    build: .
+    image: enterprise-rag-assistant
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Ollama runs on the host, not in the container.
+      OLLAMA_BASE_URL: ${DOCKER_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # Must listen on all interfaces inside the container; only 127.0.0.1 is published.
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # Index built on the host with `python -m src.rag.ingest`.
+      - ./data/index:/app/data/index:ro

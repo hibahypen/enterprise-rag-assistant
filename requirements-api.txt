@@ -1,0 +1,15 @@
+# Runtime dependencies of the RAG pipeline and the HTTP API (used by the Docker image).
+langchain==1.5.2
+langchain-core==1.8.5
+langchain-community==0.4.2
+langchain-classic==1.1.0
+langchain-text-splitters==1.2.0
+langchain-ollama==1.2.0
+faiss-cpu==1.16.0
+rank-bm25==0.2.2
+pypdf==7.2.0
+python-dotenv==1.2.4
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+httpx==0.29.0

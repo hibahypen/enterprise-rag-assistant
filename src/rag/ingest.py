@@ -128,6 +128,15 @@ def _require_index_files(index_dir: Path) -> None:
         )
 
 
+def index_ready(index_dir: Path) -> bool:
+    """True if all index files exist (does not load them)."""
+    try:
+        _require_index_files(Path(index_dir))
+    except IndexNotFoundError:
+        return False
+    return True
+
+
 def load_index(index_dir: Path, embeddings: Embeddings, embeddings_model: str) -> FAISS:
     """Load the FAISS index, checking it was built with `embeddings_model`."""
     index_dir = Path(index_dir)
