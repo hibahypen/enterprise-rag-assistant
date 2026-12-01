@@ -41,6 +41,25 @@ ragas 0.4.4 (with instructor 1.18.0, openai 3.61.0, langchain-openai 1.8.5).
 - `langchain_community.document_loaders.PyPDFLoader(file_path, mode="page")`: one Document per
   page with `page` 0-based and `page_label`. We store `page` 1-based (physical PDF page).
 - `TextLoader(file_path, encoding=None, autodetect_encoding=False)`.
+
+## Page numbers (project convention)
+
+`page` everywhere (chunk metadata, `chunk_id`, the `[file p.N]` context tags, `sources[]`,
+eval references) is the physical PDF page, 1-based: PyPDFLoader's 0-based `page` + 1. It is
+what a PDF viewer's page box shows when it ignores page labels, and it exists for every PDF.
+
+It is not the printed page number. Checked on our corpus:
+
+| File | /PageLabels | Physical -> printed |
+|---|---|---|
+| NIST.AI.100-1.pdf | yes | 25 -> "Page 20" (offset 5 in the body) |
+| NIST.CSWP.29.pdf | no | 10 -> 5, 25 -> 20 (offset 5) |
+| NIST.SP.800-63B-4.pdf | yes | 25 -> 14, 31 -> 20 (offset 11) |
+
+`page_label` from PyPDFLoader is not stored: without /PageLabels it is just the physical
+number, so it is not a reliable printed number either. Printed numbers can appear in chunk
+text (e.g. "Page 20"); a model that cites them as `[file p.20]` gets the citation dropped
+unless a retrieved block happens to have that physical page.
 - `RecursiveCharacterTextSplitter(chunk_size, chunk_overlap, add_start_index=False, ...)`.
 - `FAISS.from_embeddings(text_embeddings, embedding, metadatas=None, ids=None)`: takes
   precomputed vectors, so embedding can be batched by our code.
@@ -67,4 +86,18 @@ ragas 0.4.4 (with instructor 1.18.0, openai 3.61.0, langchain-openai 1.8.5).
   - New: `ragas.metrics.collections.*` (e.g. `Faithfulness(llm=...)`, `await metric.ascore(...)`).
     These require an instructor-based LLM from `ragas.llms.base.llm_factory(model,
     provider="openai", client=...)` and reject legacy wrappers.
-- Decision deferred to step 5: pick one family after a smoke test against Ollama.
+- Decision (step 5): legacy family, imported from `ragas.metrics` (deprecation warning
+  silenced in `run_ragas.py`): `Faithfulness`, `ResponseRelevancy` (name `answer_relevancy`),
+  `ContextPrecision`, `ContextRecall`. The collections family needs an instructor/OpenAI-style
+  client, which we do not use. Not yet smoke-tested against Ollama.
+- `evaluate()` wraps a LangChain chat model / embeddings itself (`LangchainLLMWrapper`,
+  `LangchainEmbeddingsWrapper`). If `llm` or `embeddings` is omitted, a metric that needs one
+  silently falls back to OpenAI (`gpt-4o-mini` / OpenAI embeddings): always pass both.
+- LLM calls per sample with a LangChain model that has no `n` field (ChatOllama): faithfulness 2,
+  answer_relevancy `strictness` (default 3; `n` completions become n separate calls),
+  context_precision one per retrieved context, context_recall 1. A reply that fails to parse
+  triggers a `fix_output_format` call (`retries_left=1`).
+- `RunConfig(timeout=180, max_retries=10, max_wait=60, max_workers=16, seed=42)` defaults; we use
+  `max_workers=1` for the 8 GB machine. With `raise_exceptions=False`, failed rows score NaN.
+- Telemetry: ragas posts usage events to its own server unless `RAGAS_DO_NOT_TRACK=true`
+  (`ragas/_analytics.py`); `run_ragas.py` and the tests set it.
