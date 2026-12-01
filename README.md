@@ -198,22 +198,32 @@ python -m src.api.main
 streamlit run ui/app.py
 ```
 
-The page is at http://127.0.0.1:8501. `.streamlit/config.toml` binds it to 127.0.0.1 and
-turns off Streamlit's usage statistics; like the API, it has no authentication.
+The page is at http://127.0.0.1:8501. `.streamlit/config.toml` binds it to 127.0.0.1,
+turns off Streamlit's usage statistics, hides the developer toolbar options (including
+Deploy) and sets a light theme with system sans-serif fonts. Like the API, it has no
+authentication.
 
-What the page shows:
+What the page shows (checked in a browser with the API running):
 
-- At the top, whether the API is ready (from `GET /health`), or "API not reachable" when it
-  is not running.
-- In the sidebar: the retrieval mode (default `hybrid`), the number of chunks `k` (1 to 10,
-  default 4), a "Clear chat" button, and "Compare the three modes", which re-asks the last
-  question with dense, BM25 and hybrid one after another (about three times as long; so far
-  checked only against a mocked API in the tests).
-- For each answer: the text, the sources as `file p.N`, the mode and the latency. When the
-  answer has no valid citation, it is marked "Not verified: no valid citation".
-- If the API cannot be reached, a short message instead of an answer.
+- A header with a one-line description, a note that the documents are in English, and a
+  badge with the API state from `GET /health` ("API ready").
+- Four example questions as buttons until the first question is asked.
+- While answering, a status line ("Searching documents", then "Writing answer" with the
+  elapsed seconds) and the answer text as it streams from `POST /ask/stream`.
+- For each answer: a badge, the validated answer text, one expandable card per cited
+  source (file, page and the retrieved passage), and a caption with the mode, the time to
+  answer and the time to the first token. The badge is green "Grounded" when the answer
+  cites retrieved passages and grey "Not found in the documents" when the answer is that
+  it cannot be determined.
+- In the sidebar: the retrieval mode (default `hybrid`), `k` (1 to 10, default 4), "Clear
+  chat", and "Compare the three modes", enabled once a question has been asked.
 
-Answers are shown with `st.text`, which does not render Markdown or HTML from the model.
+Checked only against a mocked API in the tests, not in the browser: the amber "Not
+verified: no valid citation" badge, the comparison of the three modes side by side (run
+one mode after another), "Clear chat", and the error message when the API is down.
+
+Answers and passages are shown with `st.text`, which does not render Markdown or HTML.
+Passages keep the line breaks of the PDF text, so they read with uneven line lengths.
 
 ## Evaluation
 
