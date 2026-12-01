@@ -8,16 +8,17 @@ from ui import client
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "http://api.test"
+PASSAGE = "Verifiers SHALL require passwords to be a minimum of 15 characters <b>long</b>."
 
-ANSWER = {
+FINAL = {
     "answer": "Fifteen characters [1].",
     "sources": [
-        {"ref": 1, "file": "a.pdf", "page": 25, "chunk_id": "a.pdf:25:0"},
-        {"ref": 2, "file": "a.pdf", "page": 25, "chunk_id": "a.pdf:25:1"},
-        {"ref": 3, "file": "b.pdf", "page": 7, "chunk_id": "b.pdf:7:0"},
+        {"ref": 1, "file": "a.pdf", "page": 25, "chunk_id": "a.pdf:25:0", "text": PASSAGE},
+        {"ref": 1, "file": "a.pdf", "page": 25, "chunk_id": "a.pdf:25:0", "text": PASSAGE},
+        {"ref": 3, "file": "b.pdf", "page": 7, "chunk_id": "b.pdf:7:0", "text": "Other."},
     ],
     "grounded": True,
-    "latency_ms": {"retrieval": 2100.0, "generation": 4400.0},
+    "latency_ms": {"retrieval": 2100.0, "generation": 4400.0, "first_token": 3000.0},
     "mode": "hybrid",
 }
 HEALTH_OK = {
@@ -25,7 +26,20 @@ HEALTH_OK = {
     "index_ready": True,
     "ollama_reachable": True,
     "models": {"granite4.1:3b": True, "nomic-embed-text": True},
+    "warmup": "done",
 }
+
+
+def sse(*events: tuple[str, dict]) -> str:
+    return "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events)
+
+
+def stream_body(final: dict, tokens=("Fifteen ", "characters [1].")) -> str:
+    return sse(
+        ("retrieved", {"chunks": 4, "retrieval_ms": 2100.0}),
+        *(("token", {"text": t}) for t in tokens),
+        ("final", final),
+    )
 
 
 def mock_http(monkeypatch, handler) -> list[httpx.Request]:
@@ -41,6 +55,16 @@ def mock_http(monkeypatch, handler) -> list[httpx.Request]:
 
     monkeypatch.setattr(client, "make_client", factory)
     return seen
+
+
+def _raise(exc):
+    def handler(request):
+        raise exc
+
+    return handler
+
+
+# Helpers
 
 
 def test_api_base_url():
@@ -71,33 +95,49 @@ def test_build_ask_payload_rejects(question, mode, k, message):
         client.build_ask_payload(question, mode, k)
 
 
-def test_parse_answer_and_formatting():
-    ans = client.parse_answer(ANSWER)
-    assert ans.text == "Fifteen characters [1]." and ans.grounded and ans.mode == "hybrid"
-    assert client.format_sources(ans.sources) == ["a.pdf p.25", "b.pdf p.7"]
-    assert client.format_sources([]) == []
-    assert client.format_latency(ans.latency_ms) == "6.5 s (retrieval 2.1 s, generation 4.4 s)"
+def test_parse_final_and_formatting():
+    final = client.parse_final(FINAL)
+    assert final.grounded and final.mode == "hybrid" and final.sources[0].text == PASSAGE
+    assert client.source_cards(final.sources) == [
+        ("a.pdf, page 25", PASSAGE),
+        ("b.pdf, page 7", "Other."),
+    ]
+    assert client.format_sources(final.sources) == ["a.pdf p.25", "b.pdf p.7"]
+    assert client.format_latency(final.latency_ms) == "6.5 s (first token 3.0 s)"
+    assert client.format_latency({"retrieval": 500.0, "generation": 0.0}) == "0.5 s"
 
 
-@pytest.mark.parametrize("bad", [{}, {"answer": "x"}, [], {**ANSWER, "sources": [{"file": 1}]}])
-def test_parse_answer_rejects_unexpected_shape(bad):
+@pytest.mark.parametrize("bad", [{}, {"answer": "x"}, [], FINAL | {"sources": [{"file": 1}]}])
+def test_parse_final_rejects_unexpected_shape(bad):
     with pytest.raises(client.ApiError, match="unexpected response"):
-        client.parse_answer(bad)
+        client.parse_final(bad)
 
 
-def test_ask_posts_payload_and_parses(monkeypatch):
-    seen = mock_http(monkeypatch, lambda r: httpx.Response(200, json=ANSWER))
-    ans = client.ask(BASE, {"question": "q", "mode": "hybrid", "k": 4})
-    assert ans.sources[0] == {"file": "a.pdf", "page": 25}
-    assert seen[0].method == "POST" and str(seen[0].url) == f"{BASE}/ask"
+@pytest.mark.parametrize(
+    ("answer", "grounded", "expected"),
+    [
+        ("Fifteen [1].", True, client.GROUNDED),
+        ("Fifteen.", False, client.NOT_VERIFIED),
+        ("This cannot be determined from the documents.", False, client.NOT_FOUND),
+    ],
+)
+def test_answer_status(answer, grounded, expected):
+    final = client.parse_final(FINAL | {"answer": answer, "grounded": grounded})
+    assert client.answer_status(final) == expected
+
+
+def test_parse_sse_handles_blank_lines_and_missing_trailer():
+    lines = ["event: token", 'data: {"text": "a"}', "", "", "event: final", "data: {}"]
+    assert list(client.parse_sse(iter(lines))) == [("token", {"text": "a"}), ("final", {})]
+
+
+def test_stream_ask_yields_events_and_posts_payload(monkeypatch):
+    seen = mock_http(monkeypatch, lambda r: httpx.Response(200, text=stream_body(FINAL)))
+    events = list(client.stream_ask(BASE, {"question": "q", "mode": "hybrid", "k": 4}))
+    assert [e for e, _ in events] == ["retrieved", "token", "token", "final"]
+    assert events[-1][1].answer == "Fifteen characters [1]."
+    assert str(seen[0].url) == f"{BASE}/ask/stream"
     assert json.loads(seen[0].content) == {"question": "q", "mode": "hybrid", "k": 4}
-
-
-def _raise(exc):
-    def handler(request):
-        raise exc
-
-    return handler
 
 
 @pytest.mark.parametrize(
@@ -112,23 +152,33 @@ def _raise(exc):
             "The request was rejected: too long.",
         ),
         (lambda r: httpx.Response(500, json={"detail": "Internal error."}), "HTTP 500"),
-        (lambda r: httpx.Response(502, text="<html>proxy</html>"), "HTTP 502"),
-        (lambda r: httpx.Response(200, text="not json"), "unexpected response"),
+        (
+            lambda r: httpx.Response(200, text=sse(("error", {"detail": "Model down."}))),
+            "The answer failed: Model down.",
+        ),
+        (
+            lambda r: httpx.Response(200, text=sse(("token", {"text": "a"}))),
+            "ended early",
+        ),
+        (lambda r: httpx.Response(200, text="event: final\ndata: {oops\n\n"), "unexpected"),
         (_raise(httpx.ConnectError("refused")), "not reachable at http://api.test"),
         (_raise(httpx.ReadTimeout("slow")), "within 180 s"),
     ],
 )
-def test_ask_errors_are_short_messages(monkeypatch, handler, expected):
+def test_stream_ask_errors_are_short_messages(monkeypatch, handler, expected):
     mock_http(monkeypatch, handler)
     with pytest.raises(client.ApiError) as info:
-        client.ask(BASE, {"question": "q", "mode": "hybrid", "k": 4})
-    assert expected in str(info.value)
-    assert "Traceback" not in str(info.value)
+        list(client.stream_ask(BASE, {"question": "q", "mode": "hybrid", "k": 4}))
+    assert expected in str(info.value) and "Traceback" not in str(info.value)
 
 
 def test_check_health(monkeypatch):
     mock_http(monkeypatch, lambda r: httpx.Response(200, json=HEALTH_OK))
     assert client.check_health(BASE) == client.Health(ok=True, message="API ready")
+
+    mock_http(monkeypatch, lambda r: httpx.Response(200, json=HEALTH_OK | {"warmup": "running"}))
+    h = client.check_health(BASE)
+    assert h.ok and h.warming_up and h.message == "API ready, loading models"
 
     degraded = HEALTH_OK | {
         "status": "degraded",
@@ -137,8 +187,9 @@ def test_check_health(monkeypatch):
     }
     mock_http(monkeypatch, lambda r: httpx.Response(200, json=degraded))
     h = client.check_health(BASE)
-    assert not h.ok and h.problems == ["index not built", "model granite4.1:3b not available"]
-    assert h.message == "API degraded: index not built, model granite4.1:3b not available"
+    assert not h.ok and h.message == (
+        "API degraded: index not built, model granite4.1:3b not available"
+    )
 
     mock_http(monkeypatch, _raise(httpx.ConnectError("refused")))
     assert client.check_health(BASE).message == "API not reachable at http://api.test"
@@ -147,12 +198,14 @@ def test_check_health(monkeypatch):
 # App-level tests: the real ui/app.py run by Streamlit's AppTest, HTTP mocked.
 
 
-def api_handler(answer: dict):
+def api_handler(final: dict, seen_modes: list | None = None):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/health":
             return httpx.Response(200, json=HEALTH_OK)
-        body = json.loads(request.content)
-        return httpx.Response(200, json=answer | {"mode": body["mode"]})
+        mode = json.loads(request.content)["mode"]
+        if seen_modes is not None:
+            seen_modes.append(mode)
+        return httpx.Response(200, text=stream_body(final | {"mode": mode}))
 
     return handler
 
@@ -165,46 +218,86 @@ def app(monkeypatch):
     return AppTest.from_file(str(ROOT / "ui" / "app.py"), default_timeout=10)
 
 
-def test_app_question_answer_and_clear(app, monkeypatch):
-    ungrounded = ANSWER | {"answer": "<b>Within a day.</b>", "sources": [], "grounded": False}
-    seen = mock_http(monkeypatch, api_handler(ungrounded))
+def badges(app) -> list[str]:
+    return [m.value for m in app.markdown if "-badge[" in m.value]
+
+
+def test_app_layout_and_examples(app, monkeypatch):
+    mock_http(monkeypatch, api_handler(FINAL))
     app.run()
     assert not app.exception
-    assert app.success[0].value == "API ready (http://127.0.0.1:8000)"
-    assert app.selectbox[0].value == "hybrid" and app.slider[0].value == 4
+    assert app.title[0].value == "Enterprise RAG Assistant"
+    captions = [c.value for c in app.caption]
+    assert "Answers grounded in three NIST documents, with page citations." in captions
+    assert "The documents are in English; questions work best in English." in captions
+    assert badges(app) == [":green-badge[API ready]"]
+    assert app.button_group[0].value == "hybrid" and app.slider[0].value == 4
     assert (app.slider[0].min, app.slider[0].max) == (1, 10)
+    buttons = [b for b in app.button if b.key and b.key.startswith("example-")]
+    # Two columns: the tree lists them column by column; keys keep the defined order.
+    examples = [b.label for b in sorted(buttons, key=lambda b: b.key)]
+    assert examples == list(client.EXAMPLE_QUESTIONS)
 
-    app.chat_input[0].set_value("How fast?").run()
+
+def test_app_example_button_streams_a_grounded_answer(app, monkeypatch):
+    seen = mock_http(monkeypatch, api_handler(FINAL))
+    app.run()
+    app.button(key="example-2").click().run()
+    assert not app.exception
+    asks = [r for r in seen if r.url.path == "/ask/stream"]
+    assert json.loads(asks[0].content)["question"] == client.EXAMPLE_QUESTIONS[2]
     texts = [t.value for t in app.text]
-    assert texts[:3] == ["How fast?", "<b>Within a day.</b>", "Sources: none"]  # plain text
-    assert [w.value for w in app.warning] == [client.NOT_VERIFIED]
-    asks = [r for r in seen if r.url.path == "/ask"]
-    assert json.loads(asks[0].content) == {"question": "How fast?", "mode": "hybrid", "k": 4}
+    assert texts[:2] == [client.EXAMPLE_QUESTIONS[2], "Fifteen characters [1]."]
+    assert ":green-badge[Grounded]" in badges(app)
+    assert [e.label for e in app.expander] == ["a.pdf, page 25", "b.pdf, page 7"]
+    assert PASSAGE in texts  # passage shown as plain text, HTML not rendered
+    assert any(c.value.startswith("Mode: hybrid | answered in") for c in app.caption)
+    assert not [b for b in app.button if b.key and b.key.startswith("example-")]
 
-    app.sidebar.button[0].click().run()  # Clear chat
-    assert not app.text and not app.warning
+
+@pytest.mark.parametrize(
+    ("final", "badge"),
+    [
+        (FINAL | {"answer": "Within a day.", "sources": [], "grounded": False}, "orange"),
+        (
+            FINAL
+            | {
+                "answer": "This cannot be determined from the documents.",
+                "sources": [],
+                "grounded": False,
+            },
+            "gray",
+        ),
+    ],
+)
+def test_app_badges_for_ungrounded_answers(app, monkeypatch, final, badge):
+    mock_http(monkeypatch, api_handler(final))
+    app.run()
+    app.chat_input[0].set_value("Anything?").run()
+    label = client.NOT_VERIFIED[0] if badge == "orange" else client.NOT_FOUND[0]
+    assert f":{badge}-badge[{label}]" in badges(app)
+    assert not app.expander
 
 
-def test_app_compare_runs_modes_one_after_another(app, monkeypatch):
-    seen = mock_http(monkeypatch, api_handler(ANSWER))
+def test_app_compare_runs_modes_side_by_side_and_clear(app, monkeypatch):
+    modes: list = []
+    mock_http(monkeypatch, api_handler(FINAL, modes))
     app.run()
     assert app.sidebar.button[1].disabled  # nothing to compare yet
     app.chat_input[0].set_value("Q?").run()
     app.sidebar.button[1].click().run()
-    modes = [json.loads(r.content)["mode"] for r in seen if r.url.path == "/ask"]
+    assert not app.exception
     assert modes == ["hybrid", "dense", "bm25", "hybrid"]
-    assert "3 times longer" in app.warning[0].value
-    assert [c.value for c in app.caption if c.value.startswith("Comparison")] == [
-        "Comparison: dense",
-        "Comparison: bm25",
-        "Comparison: hybrid",
-    ]
+    assert [s.value for s in app.main.subheader] == ["dense", "bm25", "hybrid"]
+    assert "Sources: a.pdf p.25; b.pdf p.7" in [t.value for t in app.text]
+    app.sidebar.button[0].click().run()  # Clear chat
+    assert not app.text and not app.expander
 
 
 def test_app_shows_api_down(app, monkeypatch):
     mock_http(monkeypatch, _raise(httpx.ConnectError("refused")))
     app.run()
-    assert app.error[0].value == "API not reachable at http://127.0.0.1:8000"
+    assert badges(app) == [":red-badge[API not reachable at http://127.0.0.1:8000]"]
     app.chat_input[0].set_value("Anything?").run()
-    assert app.error[1].value == "The API is not reachable at http://127.0.0.1:8000. Is it running?"
+    assert app.error[0].value == "The API is not reachable at http://127.0.0.1:8000. Is it running?"
     assert not app.exception
