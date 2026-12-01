@@ -141,6 +141,39 @@ Request body: `question` (1 to 1000 characters), `mode` (`dense`, `bm25` or `hyb
 
 Requests are processed one at a time, because both models run on the same small machine.
 
+## Interface
+
+A small Streamlit chat page that calls the API over HTTP. Install its extra dependency
+(Streamlit 1.67.0, pinned in `requirements-ui.txt`):
+
+```
+pip install -r requirements-ui.txt
+```
+
+Start the API, then the interface, each in its own terminal, from the repository root:
+
+```
+python -m src.api.main
+streamlit run ui/app.py
+```
+
+The page is at http://127.0.0.1:8501. `.streamlit/config.toml` binds it to 127.0.0.1 and
+turns off Streamlit's usage statistics; like the API, it has no authentication.
+
+What the page shows:
+
+- At the top, whether the API is ready (from `GET /health`), or "API not reachable" when it
+  is not running.
+- In the sidebar: the retrieval mode (default `hybrid`), the number of chunks `k` (1 to 10,
+  default 4), a "Clear chat" button, and "Compare the three modes", which re-asks the last
+  question with dense, BM25 and hybrid one after another (about three times as long; so far
+  checked only against a mocked API in the tests).
+- For each answer: the text, the sources as `file p.N`, the mode and the latency. When the
+  answer has no valid citation, it is marked "Not verified: no valid citation".
+- If the API cannot be reached, a short message instead of an answer.
+
+Answers are shown with `st.text`, which does not render Markdown or HTML from the model.
+
 ## Evaluation
 
 ```
