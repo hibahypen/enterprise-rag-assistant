@@ -97,3 +97,8 @@ def test_load_index_model_mismatch(raw_dir: Path, tmp_path: Path, fake_embedding
     run_ingestion(settings, embeddings=fake_embeddings, index_dir=tmp_path / "idx")
     with pytest.raises(IndexMismatchError):
         load_index(tmp_path / "idx", fake_embeddings, "other-model")
+
+
+def test_load_documents_skips_sources_file(raw_dir: Path):
+    (raw_dir / "SOURCES.md").write_text("# Corpus sources\n\nLicence notes.\n", "utf-8")
+    assert "SOURCES.md" not in {d.metadata["source"] for d in load_documents(raw_dir)}

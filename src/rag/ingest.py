@@ -26,6 +26,8 @@ from src.rag.config import Settings, get_embeddings, load_settings
 logger = logging.getLogger(__name__)
 
 SUPPORTED_SUFFIXES = {".pdf", ".md", ".txt"}
+# Corpus metadata kept next to the documents, not content to answer from.
+EXCLUDED_FILES = {"sources.md"}
 CHUNKS_FILE = "chunks.jsonl"
 MANIFEST_FILE = "manifest.json"
 
@@ -42,12 +44,17 @@ def load_documents(raw_dir: Path, max_pages: int | None = None) -> list[Document
     """Load PDF, Markdown and text files as one Document per page.
 
     Metadata: `source` (file name) and `page` (1-based; text files count as page 1).
-    Empty pages are skipped. `max_pages` caps the total, for quick trial runs.
+    Empty pages and EXCLUDED_FILES (e.g. SOURCES.md) are skipped. `max_pages` caps the
+    total, for quick trial runs.
     """
     raw_dir = Path(raw_dir)
     if not raw_dir.is_dir():
         raise FileNotFoundError(f"Raw data directory not found: {raw_dir}")
-    files = sorted(p for p in raw_dir.iterdir() if p.suffix.lower() in SUPPORTED_SUFFIXES)
+    files = sorted(
+        p
+        for p in raw_dir.iterdir()
+        if p.suffix.lower() in SUPPORTED_SUFFIXES and p.name.lower() not in EXCLUDED_FILES
+    )
     docs: list[Document] = []
     for path in files:
         if path.suffix.lower() == ".pdf":
