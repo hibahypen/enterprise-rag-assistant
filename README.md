@@ -162,8 +162,7 @@ that holds the answer.
 
 ## Results
 
-15 questions per mode (5 keyword, 5 paraphrased, 5 mixed), k = 4, from
-[results/ragas_results.md](results/ragas_results.md):
+15 questions per mode, from [results/ragas_results.md](results/ragas_results.md):
 
 | Mode | Faithfulness | Answer relevancy | Context precision | Context recall | Answered | Citation validity | Page hit (retrieved) | Page hit (cited) | Median latency (s) |
 |---|---|---|---|---|---|---|---|---|---|
