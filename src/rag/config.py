@@ -38,6 +38,7 @@ class Settings:
     eval_questions_path: Path = Path("data/eval/questions.jsonl")
     results_dir: Path = Path("results")
     random_seed: int = 42
+    strict_citations: bool = False
 
     def __post_init__(self) -> None:
         for name in ("llm_provider", "llm_model", "embeddings_provider", "embeddings_model"):
@@ -59,10 +60,22 @@ class Settings:
             raise ConfigError("DENSE_WEIGHT and BM25_WEIGHT cannot both be 0")
 
 
+def _parse_bool(raw: str) -> bool:
+    # bool("false") is True, so booleans need explicit parsing.
+    value = raw.lower()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(raw)
+
+
 def _get(env: Mapping[str, str], key: str, default: object, cast: type) -> object:
     raw = env.get(key)
     if raw is None or raw.strip() == "":
         return default
+    if cast is bool:
+        cast = _parse_bool
     try:
         return cast(raw.strip())
     except ValueError as exc:

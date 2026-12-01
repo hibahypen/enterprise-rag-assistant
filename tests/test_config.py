@@ -75,3 +75,16 @@ def test_unknown_provider_raises_config_error():
         get_llm(s)
     with pytest.raises(ConfigError):
         get_embeddings(s)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("true", True), ("1", True), ("False", False), ("no", False)]
+)
+def test_strict_citations_parses_booleans(raw, expected):
+    assert load_settings({"STRICT_CITATIONS": raw}).strict_citations is expected
+    assert load_settings({}).strict_citations is False
+
+
+def test_strict_citations_rejects_garbage():
+    with pytest.raises(ConfigError):
+        load_settings({"STRICT_CITATIONS": "maybe"})

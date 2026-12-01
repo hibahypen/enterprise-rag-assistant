@@ -55,9 +55,15 @@ DOCS = [
 ]
 
 
-def run(responses: list[str], docs=DOCS) -> tuple[RAGAnswer, RecordingLLM]:
+def run(responses: list[str], docs=DOCS, strict: bool = False) -> tuple[RAGAnswer, RecordingLLM]:
     llm = RecordingLLM(responses=responses, calls=[])
-    out = answer_question("How long must passwords be?", StaticRetriever(docs=docs), llm, "dense")
+    out = answer_question(
+        "How long must passwords be?",
+        StaticRetriever(docs=docs),
+        llm,
+        "dense",
+        strict_citations=strict,
+    )
     return out, llm
 
 
@@ -101,6 +107,33 @@ def test_answer_without_citation_is_flagged():
     assert out.answered and out.uncited and out.sources == []
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_cited_answer_is_grounded_in_both_modes(strict):
+    out, _ = run(["Fifteen characters [1]."], strict=strict)
+    assert out.answer == "Fifteen characters [1]."
+    assert out.answered and out.grounded and not out.uncited
+
+
+def test_lenient_mode_keeps_answer_with_only_invalid_citations():
+    out, _ = run(["Fifteen characters [6]."])
+    assert out.answer == "Fifteen characters."
+    assert out.answered and out.uncited and not out.grounded
+    assert out.invalid_citations == ["[6]"] and out.sources == []
+
+
+@pytest.mark.parametrize("raw", ["Fifteen characters.", "Fifteen characters [6]."])
+def test_strict_mode_replaces_ungrounded_answer(raw):
+    out, _ = run([raw], strict=True)
+    assert out.answer == NOT_FOUND
+    assert not out.answered and not out.grounded and out.uncited
+    assert out.sources == [] and len(out.contexts) == 3
+
+
+def test_not_found_is_never_grounded():
+    out, _ = run([NOT_FOUND], strict=True)
+    assert out.answer == NOT_FOUND and not out.grounded and not out.uncited
+
+
 def test_not_found_answer_has_no_sources():
     out, llm = run([f"{NOT_FOUND} [2]"])
     assert len(llm.calls) == 1
@@ -113,7 +146,7 @@ def test_empty_retrieval_does_not_call_llm():
     out, llm = run(["should never be used"], docs=[])
     assert llm.calls == []
     assert out.answer == NOT_FOUND
-    assert not out.answered
+    assert not out.answered and not out.grounded
     assert out.sources == [] and out.contexts == [] and out.retrieved == []
     assert out.latency_ms["generation"] == 0.0
 
@@ -124,6 +157,7 @@ def test_output_structure_is_stable():
         "answer",
         "answered",
         "contexts",
+        "grounded",
         "invalid_citations",
         "latency_ms",
         "mode",
@@ -172,8 +206,19 @@ def test_pipeline_end_to_end_with_fakes(raw_dir, tmp_path, fake_embeddings):
     llm = RecordingLLM(responses=["Reported within 24 hours [1]."], calls=[])
     pipe = RAGPipeline(settings, llm=llm, embeddings=fake_embeddings)
     out = pipe.ask("Incidents are reported within 24 hours.", mode="hybrid")
+    assert out.grounded
     assert out.mode == "hybrid" and len(out.retrieved) == 2
     assert out.sources[0].chunk_id == out.retrieved[0].chunk_id
     assert pipe.retriever("hybrid") is pipe.retriever("hybrid")  # cached
     with pytest.raises(ValueError):
         pipe.ask("   ")
+
+
+def test_pipeline_uses_strict_setting(raw_dir, tmp_path, fake_embeddings):
+    settings = Settings(
+        data_raw_dir=raw_dir, index_dir=tmp_path / "idx", retriever_k=2, strict_citations=True
+    )
+    run_ingestion(settings, embeddings=fake_embeddings)
+    llm = RecordingLLM(responses=["Within 24 hours."], calls=[])
+    out = RAGPipeline(settings, llm=llm, embeddings=fake_embeddings).ask("incidents", "bm25")
+    assert out.answer == NOT_FOUND and out.uncited

@@ -60,7 +60,8 @@ class RAGAnswer(BaseModel):
     invalid_citations: list[str] = Field(
         default_factory=list, description="Citations the model made that match no retrieved block"
     )
-    uncited: bool = Field(False, description="True if an answer was given without any citation")
+    uncited: bool = Field(False, description="True if the model answered without a valid citation")
+    grounded: bool = Field(False, description="True if the answer cites at least one valid block")
     latency_ms: dict[str, float] = Field(default_factory=dict)
 
 
@@ -138,9 +139,17 @@ def _is_not_found(answer: str) -> bool:
 
 
 def answer_question(
-    question: str, retriever: BaseRetriever, llm: BaseChatModel, mode: str = "custom"
+    question: str,
+    retriever: BaseRetriever,
+    llm: BaseChatModel,
+    mode: str = "custom",
+    strict_citations: bool = False,
 ) -> RAGAnswer:
-    """Retrieve, generate and validate. The LLM is not called when nothing is retrieved."""
+    """Retrieve, generate and validate. The LLM is not called when nothing is retrieved.
+
+    With `strict_citations`, an answer without any valid citation is replaced by the
+    not-found message (`uncited` stays True to show that this happened).
+    """
     t0 = time.perf_counter()
     docs = retriever.invoke(question)
     t1 = time.perf_counter()
@@ -168,6 +177,9 @@ def answer_question(
     else:
         answer, sources, invalid = validate_citations(raw, retrieved)
         answered = True
+    uncited = answered and not sources
+    if uncited and strict_citations:
+        answer, answered = NOT_FOUND, False
     return RAGAnswer(
         question=question,
         mode=mode,
@@ -177,7 +189,8 @@ def answer_question(
         retrieved=retrieved,
         answered=answered,
         invalid_citations=invalid,
-        uncited=answered and not sources,
+        uncited=uncited,
+        grounded=answered and bool(sources),
         latency_ms=latency,
     )
 
@@ -208,4 +221,10 @@ class RAGPipeline:
         """Answer `question` using the retriever for `mode`."""
         if not question.strip():
             raise ValueError("Question must not be empty")
-        return answer_question(question, self.retriever(mode, k), self.llm, mode=mode)
+        return answer_question(
+            question,
+            self.retriever(mode, k),
+            self.llm,
+            mode=mode,
+            strict_citations=self.settings.strict_citations,
+        )
