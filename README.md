@@ -265,13 +265,10 @@ validity is the share of answered questions that cite at least one retrieved chu
 chunk that was not retrieved. Latency is retrieval plus answer generation, without RAGAS
 scoring.
 
-## Docker (untested)
+## Docker
 
 `Dockerfile` (python:3.13-slim, runtime dependencies from `requirements-api.txt`) and
-`docker-compose.yml` are included but **have not been run**: Docker Desktop was not running
-on the development machine. Only `docker compose config` was checked.
-
-The intended use:
+`docker-compose.yml` run the API in a container. Ollama and the index stay on the host.
 
 ```
 python -m src.rag.ingest        # build data/index on the host first
@@ -279,10 +276,24 @@ docker compose up --build
 ```
 
 The compose file mounts `data/index` read-only, publishes the API on the host's
-`127.0.0.1:8000`, and points the container at Ollama on the host through
-`DOCKER_OLLAMA_BASE_URL` (default `http://host.docker.internal:11434`). Ollama listens on
-`127.0.0.1` by default; whether the container can reach it that way has not been verified
-(it may need `OLLAMA_HOST=0.0.0.0` on the host, which exposes Ollama to the network).
+`127.0.0.1:8000` only, and points the container at Ollama on the host through
+`DOCKER_OLLAMA_BASE_URL` (default `http://host.docker.internal:11434`). Stop a local
+`python -m src.api.main` first: both use port 8000.
+
+Checked on Windows 11 with Docker Desktop 4.61.0 (engine 29.2.1):
+
+- the build takes about 2.5 minutes and gives a 574 MB image; `.dockerignore` only lets
+  `requirements-api.txt` and `src/` into the build context (65 kB);
+- the container reaches Ollama on the host through `host.docker.internal`, with Ollama
+  listening on its default `127.0.0.1`, so no Ollama setting had to change; the warm-up
+  log reads `warm-up done in 17.5 s` as with the local API;
+- from the host, `GET /health` returns `ok`, `POST /ask` and `POST /ask/stream` answer with
+  the same citations as the local API, and an invalid `k` returns 422.
+
+The test published the container on host port 8001 (with a temporary override of
+`ports`), because a local API was already using 8000. Not tested: Linux or macOS hosts. On
+a Linux Docker engine, `host.docker.internal` maps to the host gateway, where an Ollama bound
+to `127.0.0.1` may not be reachable.
 
 ## Tests
 
@@ -324,7 +335,7 @@ Tests use fake LLMs and fake embeddings only; they make no model or network call
   including unanswerable and adversarial ones.
 - Allow several reference pages per question.
 - Tune the dense/BM25 weights and `k` on the dev set only, then re-run the evaluation.
-- Run and verify the Docker setup.
+- Test the Docker setup on a Linux host.
 - Add authentication and rate limiting before exposing the API beyond localhost.
 - Store printed page labels next to physical pages for friendlier citations.
 
