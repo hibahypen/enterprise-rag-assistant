@@ -1,10 +1,7 @@
-.git
-.venv
-.env
-.pytest_cache
-.ruff_cache
+# Allow-list: the image needs only the runtime requirements and the source code
+# (see the COPY lines in the Dockerfile). Everything else stays out of the build context.
+*
+!requirements-api.txt
+!src
 **/__pycache__
-data
-results
-tests
-docs
+**/*.pyc
