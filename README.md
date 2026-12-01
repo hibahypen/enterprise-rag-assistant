@@ -243,3 +243,9 @@ Tests use fake LLMs and fake embeddings only; they make no model or network call
 - Run and verify the Docker setup.
 - Add authentication and rate limiting before exposing the API beyond localhost.
 - Store printed page labels next to physical pages for friendlier citations.
+
+## License
+
+The code is released under the MIT License; see [LICENSE](LICENSE). The NIST publications
+in `data/raw/` are not covered by it: see [data/raw/SOURCES.md](data/raw/SOURCES.md) for
+their source and usage terms.
