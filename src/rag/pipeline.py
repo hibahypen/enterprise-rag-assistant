@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Iterator
 
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
@@ -12,7 +13,8 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.retrievers import BaseRetriever
 from pydantic import BaseModel, Field
 
-from src.rag.config import Settings, get_llm
+from src.rag.config import Settings, get_embeddings, get_llm
+from src.rag.embed_cache import CachedQueryEmbeddings
 from src.rag.retrievers import get_retriever
 
 NOT_FOUND = "This cannot be determined from the documents."
@@ -138,41 +140,24 @@ def _is_not_found(answer: str) -> bool:
     return "cannot be determined from the documents" in answer.lower()
 
 
-def answer_question(
-    question: str,
-    retriever: BaseRetriever,
-    llm: BaseChatModel,
-    mode: str = "custom",
-    strict_citations: bool = False,
-) -> RAGAnswer:
-    """Retrieve, generate and validate. The LLM is not called when nothing is retrieved.
-
-    With `strict_citations`, an answer without any valid citation is replaced by the
-    not-found message (`uncited` stays True to show that this happened).
-    """
+def _retrieve(question: str, retriever: BaseRetriever) -> tuple[list[Document], float]:
     t0 = time.perf_counter()
     docs = retriever.invoke(question)
-    t1 = time.perf_counter()
+    return docs, round((time.perf_counter() - t0) * 1000, 1)
+
+
+def _build_answer(
+    question: str,
+    mode: str,
+    docs: list[Document],
+    raw: str,
+    latency: dict[str, float],
+    strict_citations: bool,
+) -> RAGAnswer:
+    """Validate the complete model output against the retrieved blocks."""
     retrieved = [_source(i, d) for i, d in enumerate(docs, start=1)]
-    contexts = [d.page_content for d in docs]
-    latency = {"retrieval": round((t1 - t0) * 1000, 1)}
-
-    if not docs:
-        return RAGAnswer(
-            question=question,
-            mode=mode,
-            answer=NOT_FOUND,
-            sources=[],
-            contexts=[],
-            retrieved=[],
-            answered=False,
-            latency_ms={**latency, "generation": 0.0},
-        )
-
-    raw = str(llm.invoke(build_messages(question, docs)).text).strip()
-    latency["generation"] = round((time.perf_counter() - t1) * 1000, 1)
-
-    if not raw or _is_not_found(raw):
+    raw = raw.strip()
+    if not docs or not raw or _is_not_found(raw):
         answer, sources, invalid, answered = NOT_FOUND, [], [], False
     else:
         answer, sources, invalid = validate_citations(raw, retrieved)
@@ -185,7 +170,7 @@ def answer_question(
         mode=mode,
         answer=answer,
         sources=sources,
-        contexts=contexts,
+        contexts=[d.page_content for d in docs],
         retrieved=retrieved,
         answered=answered,
         invalid_citations=invalid,
@@ -195,8 +180,61 @@ def answer_question(
     )
 
 
+def answer_question(
+    question: str,
+    retriever: BaseRetriever,
+    llm: BaseChatModel,
+    mode: str = "custom",
+    strict_citations: bool = False,
+) -> RAGAnswer:
+    """Retrieve, generate and validate. The LLM is not called when nothing is retrieved.
+
+    With `strict_citations`, an answer without any valid citation is replaced by the
+    not-found message (`uncited` stays True to show that this happened).
+    """
+    docs, retrieval_ms = _retrieve(question, retriever)
+    latency = {"retrieval": retrieval_ms, "generation": 0.0}
+    raw = ""
+    if docs:
+        t1 = time.perf_counter()
+        raw = str(llm.invoke(build_messages(question, docs)).text)
+        latency["generation"] = round((time.perf_counter() - t1) * 1000, 1)
+    return _build_answer(question, mode, docs, raw, latency, strict_citations)
+
+
+def stream_answer(
+    question: str,
+    retriever: BaseRetriever,
+    llm: BaseChatModel,
+    mode: str = "custom",
+    strict_citations: bool = False,
+) -> Iterator[tuple[str, str | RAGAnswer]]:
+    """Like answer_question, but yields ("token", text) while the model writes.
+
+    The last event is ("final", RAGAnswer): citations are validated on the complete
+    answer, so its text can differ from the streamed tokens (invalid citations removed).
+    latency_ms also has "first_token": time from the start to the first token.
+    """
+    t0 = time.perf_counter()
+    docs, retrieval_ms = _retrieve(question, retriever)
+    latency = {"retrieval": retrieval_ms, "generation": 0.0}
+    parts: list[str] = []
+    if docs:
+        t1 = time.perf_counter()
+        for chunk in llm.stream(build_messages(question, docs)):
+            text = str(chunk.text)
+            if not text:
+                continue
+            if not parts:
+                latency["first_token"] = round((time.perf_counter() - t0) * 1000, 1)
+            parts.append(text)
+            yield "token", text
+        latency["generation"] = round((time.perf_counter() - t1) * 1000, 1)
+    yield "final", _build_answer(question, mode, docs, "".join(parts), latency, strict_citations)
+
+
 class RAGPipeline:
-    """Holds one LLM and lazily built retrievers per mode."""
+    """Holds one LLM, one (cached) embedding model and lazily built retrievers per mode."""
 
     def __init__(
         self,
@@ -206,22 +244,40 @@ class RAGPipeline:
     ) -> None:
         self.settings = settings
         self.llm = llm or get_llm(settings)
-        self._embeddings = embeddings
+        self.embeddings = CachedQueryEmbeddings(
+            embeddings or get_embeddings(settings), settings.query_cache_size
+        )
         self._retrievers: dict[tuple[str, int], BaseRetriever] = {}
 
     def retriever(self, mode: str, k: int | None = None) -> BaseRetriever:
         key = (mode, k or self.settings.retriever_k)
         if key not in self._retrievers:
             self._retrievers[key] = get_retriever(
-                mode, self.settings, embeddings=self._embeddings, k=key[1]
+                mode, self.settings, embeddings=self.embeddings, k=key[1]
             )
         return self._retrievers[key]
 
-    def ask(self, question: str, mode: str = "hybrid", k: int | None = None) -> RAGAnswer:
-        """Answer `question` using the retriever for `mode`."""
+    def _check(self, question: str) -> None:
         if not question.strip():
             raise ValueError("Question must not be empty")
+
+    def ask(self, question: str, mode: str = "hybrid", k: int | None = None) -> RAGAnswer:
+        """Answer `question` using the retriever for `mode`."""
+        self._check(question)
         return answer_question(
+            question,
+            self.retriever(mode, k),
+            self.llm,
+            mode=mode,
+            strict_citations=self.settings.strict_citations,
+        )
+
+    def stream(
+        self, question: str, mode: str = "hybrid", k: int | None = None
+    ) -> Iterator[tuple[str, str | RAGAnswer]]:
+        """Streaming version of `ask`; see stream_answer for the events."""
+        self._check(question)
+        return stream_answer(
             question,
             self.retriever(mode, k),
             self.llm,

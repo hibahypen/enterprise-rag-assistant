@@ -16,6 +16,7 @@ from src.rag.pipeline import (
     RAGPipeline,
     answer_question,
     format_context,
+    stream_answer,
     validate_citations,
 )
 
@@ -28,6 +29,10 @@ class RecordingLLM(FakeListChatModel):
     def _call(self, messages, stop=None, run_manager=None, **kwargs) -> str:
         self.calls.append(messages)
         return super()._call(messages, stop, run_manager, **kwargs)
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        self.calls.append(messages)
+        yield from super()._stream(messages, stop, run_manager, **kwargs)
 
 
 class StaticRetriever(BaseRetriever):
@@ -222,3 +227,55 @@ def test_pipeline_uses_strict_setting(raw_dir, tmp_path, fake_embeddings):
     llm = RecordingLLM(responses=["Within 24 hours."], calls=[])
     out = RAGPipeline(settings, llm=llm, embeddings=fake_embeddings).ask("incidents", "bm25")
     assert out.answer == NOT_FOUND and out.uncited
+
+
+def stream(responses, docs=DOCS, strict=False):
+    llm = RecordingLLM(responses=responses, calls=[])
+    events = list(stream_answer("Q?", StaticRetriever(docs=docs), llm, "dense", strict))
+    return events, llm
+
+
+def test_stream_yields_tokens_then_validated_final():
+    events, llm = stream(["Fifteen characters [1][6]."])
+    kinds = [k for k, _ in events]
+    assert kinds[-1] == "final" and set(kinds[:-1]) == {"token"} and len(kinds) > 2
+    streamed = "".join(v for k, v in events if k == "token")
+    assert streamed == "Fifteen characters [1][6]."  # raw model output
+    final = events[-1][1]
+    assert final.answer == "Fifteen characters [1]."  # validated on the complete text
+    assert final.invalid_citations == ["[6]"] and final.grounded
+    assert set(final.latency_ms) == {"retrieval", "generation", "first_token"}
+    assert len(llm.calls) == 1
+
+
+def test_stream_matches_ask_for_the_same_reply():
+    reply = "MFA at AAL2 [3]. Long passwords [1, 9]."
+    events, _ = stream([reply])
+    asked, _ = run([reply])
+    final = events[-1][1]
+    assert (final.answer, final.sources, final.grounded) == (
+        asked.answer,
+        asked.sources,
+        asked.grounded,
+    )
+
+
+def test_stream_with_empty_retrieval_does_not_call_llm():
+    events, llm = stream(["never"], docs=[])
+    assert [k for k, _ in events] == ["final"] and llm.calls == []
+    assert events[0][1].answer == NOT_FOUND
+
+
+def test_stream_strict_mode_replaces_ungrounded_answer():
+    events, _ = stream(["No citation here."], strict=True)
+    assert events[-1][1].answer == NOT_FOUND and events[-1][1].uncited
+
+
+def test_pipeline_caches_query_embeddings(raw_dir, tmp_path, fake_embeddings):
+    settings = Settings(data_raw_dir=raw_dir, index_dir=tmp_path / "idx", retriever_k=2)
+    run_ingestion(settings, embeddings=fake_embeddings)
+    llm = RecordingLLM(responses=["Within 24 hours [1]."] * 3, calls=[])
+    pipe = RAGPipeline(settings, llm=llm, embeddings=fake_embeddings)
+    pipe.ask("When are incidents reported?", mode="hybrid")
+    list(pipe.stream("When are incidents reported?", mode="dense"))
+    assert (pipe.embeddings.misses, pipe.embeddings.hits) == (1, 1)
