@@ -44,11 +44,32 @@ class AskResponse(BaseModel):
     mode: str
 
 
+class StreamSource(SourceOut):
+    """A cited source in the final stream event, with the retrieved passage (plain text)."""
+
+    text: str
+
+
+class StreamFinal(BaseModel):
+    """Last event of POST /ask/stream."""
+
+    answer: str
+    sources: list[StreamSource]
+    grounded: bool
+    latency_ms: dict[str, float] = Field(
+        description="retrieval, generation and, when the model wrote text, first_token"
+    )
+    mode: str
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     index_ready: bool
     ollama_reachable: bool | None = Field(description="None when no Ollama provider is configured")
     models: dict[str, bool] = Field(description="Configured Ollama models and whether pulled")
+    warmup: Literal["disabled", "running", "done", "skipped", "failed"] = Field(
+        "disabled", description="State of the startup warm-up"
+    )
 
 
 class ErrorResponse(BaseModel):

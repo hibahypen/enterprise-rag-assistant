@@ -1,3 +1,6 @@
+import json
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
@@ -113,6 +116,7 @@ def test_health_ok(settings):
         "index_ready": True,
         "ollama_reachable": True,
         "models": {"granite4.1:3b": True, "nomic-embed-text": True},
+        "warmup": "disabled",
     }
 
 
@@ -138,3 +142,102 @@ def test_module_app_attribute_builds_an_app():
     from src.api import main
 
     assert main.app.title == "Enterprise RAG Assistant"
+
+
+def sse_events(text: str) -> list[tuple[str, dict]]:
+    """Parse a Server-Sent Events body into (event, data) pairs."""
+    out = []
+    for block in text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+def test_ask_stream_sends_tokens_then_final(settings, fake_embeddings):
+    c = client(settings, responses=["Within 24 hours [1][7]."], fake_embeddings=fake_embeddings)
+    r = c.post("/ask/stream", json={"question": "When are incidents reported?", "mode": "bm25"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+    events = sse_events(r.text)
+    kinds = [e for e, _ in events]
+    assert kinds[-1] == "final" and set(kinds[:-1]) == {"token"}
+    assert "".join(d["text"] for e, d in events if e == "token") == "Within 24 hours [1][7]."
+    final = events[-1][1]
+    assert final["answer"] == "Within 24 hours [1]."  # validated on the complete text
+    assert final["grounded"] is True and final["mode"] == "bm25"
+    src = final["sources"][0]
+    assert sorted(src) == ["chunk_id", "file", "page", "ref", "text"]
+    assert "24 hours" in src["text"]
+    assert set(final["latency_ms"]) == {"retrieval", "generation", "first_token"}
+
+
+def test_ask_stream_ungrounded_and_ask_unchanged(settings, fake_embeddings):
+    c = client(
+        settings, responses=["No citation.", "No citation."], fake_embeddings=fake_embeddings
+    )
+    final = sse_events(c.post("/ask/stream", json={"question": "q", "mode": "bm25"}).text)[-1][1]
+    assert final["grounded"] is False and final["sources"] == []
+    body = c.post("/ask", json={"question": "q", "mode": "bm25"}).json()
+    assert sorted(body) == ["answer", "grounded", "latency_ms", "mode", "sources"]
+    assert set(body["latency_ms"]) == {"retrieval", "generation"}
+
+
+def test_ask_stream_validation_and_missing_index(settings, tmp_path):
+    assert client(settings).post("/ask/stream", json={"question": " "}).status_code == 422
+    r = client(Settings(index_dir=tmp_path / "none")).post("/ask/stream", json={"question": "q"})
+    assert r.status_code == 503 and r.json() == {"detail": INDEX_MISSING}
+
+
+class StreamBroken:
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+    def retriever(self, *args, **kwargs):
+        return None
+
+    def stream(self, *args, **kwargs):
+        yield "token", "Partial "
+        raise self.exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "detail"),
+    [
+        (ConnectionError("refused"), MODEL_DOWN),
+        (RuntimeError(r"C:\secret\x.py"), "Internal error."),
+    ],
+)
+def test_ask_stream_failure_mid_stream_is_an_error_event(settings, exc, detail):
+    app = create_app(settings, pipeline_factory=lambda s: StreamBroken(exc))
+    r = TestClient(app).post("/ask/stream", json={"question": "q"})
+    assert r.status_code == 200
+    assert sse_events(r.text) == [("token", {"text": "Partial "}), ("error", {"detail": detail})]
+    assert "secret" not in r.text
+
+
+def test_startup_runs_warmup_in_background(settings, fake_embeddings):
+    calls = []
+
+    def fake_warmup(s, get_pipeline):
+        calls.append(get_pipeline())
+        return "done"
+
+    def factory(s):
+        return RAGPipeline(s, llm=FakeListChatModel(responses=["x"]), embeddings=fake_embeddings)
+
+    app = create_app(
+        settings, pipeline_factory=factory, list_models=lambda u: set(MODELS), warmup=fake_warmup
+    )
+    with TestClient(app) as c:
+        for _ in range(50):
+            if c.get("/health").json()["warmup"] == "done":
+                break
+            time.sleep(0.05)
+        assert c.get("/health").json()["warmup"] == "done"
+    assert len(calls) == 1 and isinstance(calls[0], RAGPipeline)
+
+
+def test_warmup_can_be_disabled(settings):
+    off = Settings(index_dir=settings.index_dir, warmup=False)
+    app = create_app(off, list_models=lambda u: set(MODELS), warmup=lambda s, g: pytest.fail("ran"))
+    with TestClient(app) as c:
+        assert c.get("/health").json()["warmup"] == "disabled"

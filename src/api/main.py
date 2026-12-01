@@ -1,4 +1,5 @@
-"""HTTP API: POST /ask answers a question from the indexed documents, GET /health checks setup.
+"""HTTP API: POST /ask answers a question from the indexed documents, POST /ask/stream streams
+the answer as Server-Sent Events, GET /health checks setup.
 
 No authentication: bind to 127.0.0.1 (the default) unless the network is trusted.
 Run with `python -m src.api.main` or `uvicorn src.api.main:app`.
@@ -6,16 +7,27 @@ Run with `python -m src.api.main` or `uvicorn src.api.main:app`.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-from src.api.schemas import AskRequest, AskResponse, ErrorResponse, HealthResponse, SourceOut
+from src.api.schemas import (
+    AskRequest,
+    AskResponse,
+    ErrorResponse,
+    HealthResponse,
+    SourceOut,
+    StreamFinal,
+    StreamSource,
+)
+from src.api.warmup import warm_up
 from src.rag.config import ConfigError, Settings, load_settings
 from src.rag.ingest import IndexMismatchError, IndexNotFoundError, index_ready
 from src.rag.pipeline import RAGPipeline
@@ -63,16 +75,15 @@ def create_app(
     settings: Settings | None = None,
     pipeline_factory: Callable[[Settings], RAGPipeline] | None = None,
     list_models: Callable[[str], set[str] | None] = ollama_models,
+    warmup: Callable[[Settings, Callable[[], RAGPipeline]], str] | None = warm_up,
 ) -> FastAPI:
-    """Build the app. Factories are injectable so tests can use fakes."""
+    """Build the app. Factories are injectable so tests can use fakes.
+
+    `warmup` runs in a background thread at startup when WARMUP is true; None disables it.
+    """
     settings = settings or load_settings()
     pipeline_factory = pipeline_factory or RAGPipeline
-    app = FastAPI(
-        title="Enterprise RAG Assistant",
-        description="Answers questions from the indexed documents, with page citations.",
-        version="0.1.0",
-    )
-    state: dict[str, RAGPipeline] = {}
+    state: dict = {"warmup": "disabled"}
     # One request at a time: the target machine (8 GB RAM) runs the models locally.
     lock = threading.Lock()
     model_errors = _model_errors()
@@ -81,6 +92,41 @@ def create_app(
         if "pipe" not in state:
             state["pipe"] = pipeline_factory(settings)
         return state["pipe"]
+
+    def run_warmup() -> None:
+        with lock:  # a question asked meanwhile waits instead of loading the models twice
+            state["warmup"] = warmup(settings, pipeline)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        if warmup is not None and settings.warmup:
+            state["warmup"] = "running"
+            logger.info("warm-up started (index, embeddings, LLM)")
+            threading.Thread(target=run_warmup, name="warmup", daemon=True).start()
+        yield
+
+    app = FastAPI(
+        title="Enterprise RAG Assistant",
+        description="Answers questions from the indexed documents, with page citations.",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+
+    @contextmanager
+    def service_errors() -> Iterator[None]:
+        """Map known failures to 503s with fixed, path-free messages."""
+        try:
+            yield
+        except IndexNotFoundError as exc:
+            raise ServiceUnavailable(INDEX_MISSING) from exc
+        except IndexMismatchError as exc:
+            raise ServiceUnavailable(INDEX_MISMATCH) from exc
+        except ConfigError as exc:
+            logger.error("configuration error: %s", exc)
+            raise ServiceUnavailable("The server is misconfigured; see its log.") from exc
+        except model_errors as exc:
+            logger.error("model call failed: %s", exc)
+            raise ServiceUnavailable(MODEL_DOWN) from exc
 
     @app.exception_handler(ServiceUnavailable)
     async def unavailable(_: Request, exc: ServiceUnavailable) -> JSONResponse:
@@ -115,6 +161,7 @@ def create_app(
             index_ready=ready,
             ollama_reachable=reachable,
             models=models,
+            warmup=state["warmup"],
         )
 
     @app.post(
@@ -126,19 +173,8 @@ def create_app(
         """Answer from the retrieved chunks only; sources are validated citations."""
         if not index_ready(settings.index_dir):
             raise ServiceUnavailable(INDEX_MISSING)
-        try:
-            with lock:
-                result = pipeline().ask(req.question, mode=req.mode, k=req.k)
-        except IndexNotFoundError as exc:
-            raise ServiceUnavailable(INDEX_MISSING) from exc
-        except IndexMismatchError as exc:
-            raise ServiceUnavailable(INDEX_MISMATCH) from exc
-        except ConfigError as exc:
-            logger.error("configuration error: %s", exc)
-            raise ServiceUnavailable("The server is misconfigured; see its log.") from exc
-        except model_errors as exc:
-            logger.error("model call failed: %s", exc)
-            raise ServiceUnavailable(MODEL_DOWN) from exc
+        with service_errors(), lock:
+            result = pipeline().ask(req.question, mode=req.mode, k=req.k)
         return AskResponse(
             answer=result.answer,
             sources=[SourceOut(**s.model_dump()) for s in result.sources],
@@ -147,7 +183,63 @@ def create_app(
             mode=result.mode,
         )
 
+    @app.post(
+        "/ask/stream",
+        responses={200: {"content": {"text/event-stream": {}}}, 503: {"model": ErrorResponse}},
+    )
+    def ask_stream(req: AskRequest) -> StreamingResponse:
+        """Server-Sent Events: `token` events ({"text"}) while the answer is written, then
+        one `final` event (validated answer, sources with passage text, grounded, latency,
+        mode) or one `error` event ({"detail"}).
+
+        The final answer is validated on the complete text, so it can differ from the
+        concatenated tokens (invalid citations removed).
+        """
+        if not index_ready(settings.index_dir):
+            raise ServiceUnavailable(INDEX_MISSING)
+        with service_errors(), lock:  # index problems become a 503 before streaming starts
+            pipe = pipeline()
+            pipe.retriever(req.mode, req.k)
+
+        def events() -> Iterator[str]:
+            with lock:
+                try:
+                    for kind, value in pipe.stream(req.question, mode=req.mode, k=req.k):
+                        if kind == "token":
+                            yield _sse("token", {"text": value})
+                        else:
+                            yield _sse("final", _final(value).model_dump())
+                except model_errors as exc:
+                    logger.error("model call failed while streaming: %s", exc)
+                    yield _sse("error", {"detail": MODEL_DOWN})
+                except Exception:
+                    logger.exception("unhandled error while streaming")
+                    yield _sse("error", {"detail": "Internal error."})
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     return app
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _final(result) -> StreamFinal:
+    """Final stream event; each cited source carries the text of its retrieved block."""
+    return StreamFinal(
+        answer=result.answer,
+        sources=[
+            StreamSource(**s.model_dump(), text=result.contexts[s.ref - 1]) for s in result.sources
+        ],
+        grounded=result.grounded,
+        latency_ms=result.latency_ms,
+        mode=result.mode,
+    )
 
 
 def main() -> None:
