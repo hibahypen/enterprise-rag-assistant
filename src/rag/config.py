@@ -36,6 +36,7 @@ class Settings:
     data_raw_dir: Path = Path("data/raw")
     index_dir: Path = Path("data/index")
     eval_questions_path: Path = Path("data/eval/questions.jsonl")
+    eval_dev_path: Path = Path("data/eval/dev.jsonl")
     results_dir: Path = Path("results")
     random_seed: int = 42
     strict_citations: bool = False

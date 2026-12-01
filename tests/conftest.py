@@ -1,6 +1,10 @@
+import os
 from pathlib import Path
 
 import pytest
+
+# ragas posts usage statistics unless this is set; tests must not reach the network.
+os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")
 from langchain_core.embeddings import DeterministicFakeEmbedding, Embeddings
 
 
