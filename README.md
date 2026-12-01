@@ -111,6 +111,13 @@ curl -X POST http://127.0.0.1:8000/ask -H "Content-Type: application/json" \
   -d '{"question": "How long must a password be when it is the only authentication factor?"}'
 ```
 
+In Windows PowerShell:
+
+```
+$body = @{ question = "How long must a password be when it is the only authentication factor?" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/ask -ContentType "application/json" -Body $body
+```
+
 Response from a real run (hybrid mode, granite4.1:3b):
 
 ```json
